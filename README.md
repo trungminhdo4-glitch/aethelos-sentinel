@@ -57,7 +57,7 @@ flowchart LR
 
 | Check | prüft | Befund |
 |---|---|---|
-| `integrity` | SHA-256, Rechte, Besitzer: `/usr/bin`, `/usr/sbin`, `/usr/lib/*.so*`, `*.ko*`, `/etc`, `/boot`, Sentinels eigener Code; neue SUID-Dateien im ganzen System | CRIT / WARN |
+| `integrity` | SHA-256, Rechte, Besitzer: `/usr/bin`, `/usr/sbin`, `/usr/lib/*.so*`, `*.ko*`, Python-Code `/usr/lib/**/*.py[c]`, `/usr/lib/systemd` (PID 1, Units), `/usr/libexec` (u. a. `sshd-session`), `/lib64`-Links, `/etc`, `/boot`, Sentinels eigener Code; neue SUID-Dateien im ganzen System | CRIT / WARN |
 | `accounts` | zusätzliche UID-0-Konten, leere Passwortfelder | CRIT |
 | `services` | fehlgeschlagene Units, Pflicht-Dienste (sshd, networkd, resolved, journald), dazu die letzte systemd-Meldung zur Unit | WARN |
 | `network` | Link, IPv4-Adresse (ioctl, kein iproute2 nötig), DNS mit Zeitlimit; HTTPS optional | WARN |

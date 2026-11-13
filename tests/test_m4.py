@@ -171,12 +171,14 @@ class TestInotify(unittest.TestCase):
 class TestTargetFilter(unittest.TestCase):
     def test_only_target_patterns_count(self):
         with make_root() as r, watch.TargetWatcher(r) as w:
-            write(r, "usr/lib/python3/neu.py", b"x")           # kein *.so -> egal
+            write(r, "usr/lib/python3/neu.txt", b"x")          # Daten, kein Code -> egal
+            write(r, "usr/lib/python3/neu.py", b"x")           # Python-Code -> relevant (AUDIT A-01)
             write(r, "usr/lib/libneu.so.1", b"x")               # Bibliothek -> relevant
             write(r, "etc/ld.so.cache", b"y")                   # ausgeschlossen
             rel = w.relevant(2)
         self.assertIn("usr/lib/libneu.so.1", rel)
-        self.assertNotIn("usr/lib/python3/neu.py", rel)
+        self.assertIn("usr/lib/python3/neu.py", rel)
+        self.assertNotIn("usr/lib/python3/neu.txt", rel)
         self.assertNotIn("etc/ld.so.cache", rel)
 
 
