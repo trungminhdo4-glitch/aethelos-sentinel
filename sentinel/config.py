@@ -8,6 +8,11 @@ TARGETS = [
     ("usr/local/sbin", "*"),
     ("usr/lib", "*.so*"),       # Bibliotheken
     ("usr/lib", "*.ko*"),       # Kernel-Module
+    ("usr/lib", "*.py"),        # Python-Code (Stdlib): root fuehrt ihn aus, Sentinel selbst laeuft darauf
+    ("usr/lib", "*.pyc"),       # Bytecode wird statt der Quelle geladen, wenn der Header passt
+    ("usr/lib/systemd", "*"),   # PID 1, journald, logind, Generatoren, Vendor-Units (AUDIT A-01)
+    ("usr/libexec", "*"),       # sshd-session/sshd-auth (jeder SSH-Login), sftp-server, Helfer
+    ("lib64", "*"),             # ELF-Interpreter-Links: umgebogen = jedes Programm laedt fremden Code
     ("etc", "*"),
     ("boot", "*"),
     ("home/agent/sentinel/sentinel", "*.py"),   # Sentinel selbst (Dev-Installation): manipulierter Waechter faellt auf

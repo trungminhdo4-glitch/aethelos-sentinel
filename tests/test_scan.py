@@ -24,8 +24,26 @@ class TestScan(unittest.TestCase):
         self.assertIn("boot/vmlinuz-7.1.8", res.entries)
         self.assertIn("etc/shadow", res.entries)
 
-    def test_only_shared_objects_in_usr_lib(self):
-        self.assertNotIn("usr/lib/python3/notalib.py", scan(self.r).entries)
+    def test_usr_lib_code_only(self):
+        # Bibliotheken und Python-Code (root fuehrt ihn aus, u.a. Sentinel selbst) ja, reine Daten nein
+        write(self.r, "usr/lib/python3/README.txt", b"doku")
+        ents = scan(self.r).entries
+        self.assertIn("usr/lib/python3/notalib.py", ents)
+        self.assertNotIn("usr/lib/python3/README.txt", ents)
+
+    def test_root_executed_paths_outside_bin_are_covered(self):
+        # Regression (AUDIT A-01): PID 1, sshd-Helfer und der ELF-Interpreter-Link fehlten in der Baseline
+        write(self.r, "usr/lib/systemd/systemd", b"\x7fELF-pid1")
+        write(self.r, "usr/lib/systemd/system/sshd.service", b"[Service]\n", mode=0o644)
+        write(self.r, "usr/libexec/sshd-session", b"\x7fELF-session")
+        write(self.r, "usr/libexec/sshd-auth", b"\x7fELF-auth")
+        os.makedirs(os.path.join(self.r, "lib64"))
+        os.symlink("../lib/ld-linux-x86-64.so.2", os.path.join(self.r, "lib64/ld-linux-x86-64.so.2"))
+        ents = scan(self.r).entries
+        for rel in ("usr/lib/systemd/systemd", "usr/lib/systemd/system/sshd.service",
+                    "usr/libexec/sshd-session", "usr/libexec/sshd-auth"):
+            self.assertIn(rel, ents, rel)
+        self.assertEqual(ents["lib64/ld-linux-x86-64.so.2"].sha256, "link:../lib/ld-linux-x86-64.so.2")
 
     def test_excluded_file_not_in_baseline(self):
         self.assertNotIn("etc/ld.so.cache", scan(self.r).entries)
