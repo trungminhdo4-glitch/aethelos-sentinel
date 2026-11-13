@@ -106,6 +106,24 @@ class TestTui(unittest.TestCase):
         self.assertIn("/usr/bin/ls", out.getvalue())
         self.assertIn("integrity", out.getvalue())
 
+    def test_dashboard_keeps_latest_result_after_500_unrelated_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "s.db")
+            st = Store(db)
+            try:
+                st.record_run([F("integrity", Severity.CRIT, "/fixture/changed", "T1")], 11, ["integrity"])
+                for _ in range(500):
+                    st.record_run([], 0, ["services"])
+            finally:
+                st.close()
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main(["tui", "--once", "--db", db])
+            self.assertEqual(rc, 0)
+            self.assertIn("Gesamt: KRITISCH", out.getvalue())
+            self.assertIn("/fixture/changed", out.getvalue())
+
 
 class TestScheduler(unittest.TestCase):
     def test_event_debounced_then_full_then_live_interval(self):
