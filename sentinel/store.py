@@ -116,7 +116,7 @@ class Store:
         """Je Check der juengste Lauf, der ihn enthielt: {check: {run_id, ts, exit, findings[]}}."""
         out: dict = {}
         for rid, ts, ex, checks in self.db.execute(
-                "SELECT id, ts, exit, checks FROM runs WHERE checks IS NOT NULL ORDER BY id DESC LIMIT 500"):
+                "SELECT id, ts, exit, checks FROM runs WHERE checks IS NOT NULL ORDER BY id DESC"):
             for c in checks.split(","):
                 if c not in out:
                     fs = [dict(zip(("check", "severity", "subject", "evidence", "first_seen"), r)) for r in self.db.execute(
