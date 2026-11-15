@@ -34,6 +34,12 @@ SUID_SKIP = {"proc", "sys", "dev", "run"}
 
 DEFAULT_DB = "/var/lib/sentinel/sentinel.db"
 
+# `sentinel accept <satz>`: legitime, automatische Aenderungen gezielt in die Baseline uebernehmen (A-07).
+# Bewusst eine feste Liste: nichts ausserhalb davon laesst sich so absegnen. Der Host-Pin folgt manuell.
+ACCEPT_SETS = {
+    "ca": ("etc/pki", "etc/ssl"),   # make-ca / update-pki.timer (woechentlich, laedt certdata.txt von Mozilla)
+}
+
 # --- M2: Live-Checks ---
 # Pflicht-Dienste (nicht aktiv = Warnung)
 REQUIRED_UNITS = ("sshd.service", "systemd-networkd.service", "systemd-resolved.service", "systemd-journald.service")

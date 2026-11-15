@@ -19,6 +19,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+from sentinel import config
 from sentinel.checks import accounts, integrity
 from sentinel.model import Finding, Severity, exit_code
 from sentinel.scan import Entry, scan, suid_scan
@@ -128,7 +129,15 @@ def cmd_verify(a, fetch) -> int:
         print(f"CRIT  host-verify  {subject}  {what} gegenueber gepinntem Stand")
     print(f"-- Baseline der VM weicht vom gepinnten Stand ab: {len(diffs)} Unterschied(e), "
           f"digest {pinned['digest'][:16]}… -> {d[:16]}… (exit 11)")
+    if ca_only(diffs):     # nur ein Hinweis: der Pin bleibt eine bewusste Entscheidung (A-07), exit bleibt 11
+        print("Hinweis: nur CA-Pfade betroffen (vermutlich update-pki/make-ca). Pruefen, dann: sentinel-host pin")
     return 11
+
+
+def ca_only(diffs) -> bool:
+    """Alle Unterschiede liegen unter den CA-Pfaden (und keiner ist ein SUID-Eintrag)."""
+    tops = tuple("/" + p + "/" for p in config.ACCEPT_SETS["ca"])
+    return bool(diffs) and all(s.startswith(tops) for s, _ in diffs)
 
 
 def _vm_uses(image: str) -> bool:
