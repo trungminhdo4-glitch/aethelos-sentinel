@@ -39,9 +39,10 @@ class Scheduler:
         return None
 
     def ran(self, kind: str, now: float) -> None:
-        if kind == "full":
+        if kind in ("full", "paths"):
             self.last_event = None
-        self.last_live = now                  # ein voller Lauf enthaelt die Live-Checks
+        if kind != "paths":                   # ein voller Lauf enthaelt die Live-Checks, ein Pfad-Lauf nicht
+            self.last_live = now
 
     def timeout(self, now: float) -> float:
         t = self.last_live + self.interval - now
@@ -103,6 +104,67 @@ def _check(root: str, db: str, kind: str) -> int:
     return rc
 
 
+def check_paths(root: str, db: str, changed) -> int:
+    """A-06: nur die geaenderten Pfade gegen die Baseline pruefen, die uebrigen Integritaets-Befunde
+    aus dem letzten Lauf uebernehmen. Ergebnis = was ein voller integrity+accounts-Lauf melden wuerde
+    (fuer alle Pfade, die inotify sieht; SUID ausserhalb der Ziele deckt weiter der Timer ab).
+    Overflow, kein Vorlauf oder Vorlauf aelter als die Baseline -> voller Check."""
+    from sentinel import cli
+    from sentinel.checks import accounts, integrity
+    from sentinel.model import Finding, Severity, exit_code
+    from sentinel.scan import scan_paths
+    from sentinel.store import Store
+
+    changed = list(changed)
+    st = Store(db)
+    prev = st.latest_by_check().get("integrity")
+    if OVERFLOW in changed or prev is None:
+        st.close()
+        return _check(root, db, "full")
+    try:
+        b = st.load_baseline()
+    except ValueError as e:
+        print(f"sentinel: {e}", file=sys.stderr, flush=True)
+        return cli.EXIT_INTERNAL
+    if b is None:
+        print(f"sentinel: keine Baseline in {db}", file=sys.stderr, flush=True)
+        return cli.EXIT_INTERNAL
+    base, _, meta = b
+    if prev["ts"] <= meta.get("created", ""):     # Vorlauf gegen eine aeltere Baseline: seine Befunde gelten nicht mehr
+        st.close()
+        return _check(root, db, "full")
+    res = scan_paths(root, changed)
+    if res.errors:
+        print("sentinel: Pruefung unvollstaendig, nicht lesbar:\n  " + "\n  ".join(res.errors[:20]), file=sys.stderr, flush=True)
+        return cli.EXIT_INTERNAL
+    affected = set(res.entries)
+    for rel in changed:
+        affected.add(rel)
+        affected.update(k for k in base if k.startswith(rel + "/"))
+    sub_base = {k: v for k, v in base.items() if k in affected}
+    fresh = integrity.check(sub_base, set(), res.entries, set())
+    kept = [Finding(f["check"], Severity[f["severity"]], f["subject"], f["evidence"], f["first_seen"])
+            for f in prev["findings"] if f["subject"].lstrip("/") not in affected]
+    try:
+        acc = accounts.check(root)
+    except OSError as e:
+        print(f"sentinel: Konten-Pruefung nicht moeglich: {e}", file=sys.stderr, flush=True)
+        return cli.EXIT_INTERNAL
+    findings = kept + fresh + acc
+    rc = exit_code(findings)
+    names = ["integrity", "accounts"]
+    st.record_run(findings, rc, names)
+    st.close()
+    if os.path.realpath(root) == "/":
+        cli._journal(findings, rc, names)
+    if rc != 0:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli._print_table([f.to_dict() for f in findings], rc)
+        print(out.getvalue().rstrip(), flush=True)
+    return rc
+
+
 def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOUNCE) -> int:
     if not os.path.exists(db):
         print(f"sentinel watch: keine Datenbank {db} (zuerst: sudo sentinel baseline)", file=sys.stderr)
@@ -114,15 +176,23 @@ def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOU
         sched = Scheduler(debounce, interval, now=time.monotonic())
         _check(root, db, "full")
         sched.ran("full", time.monotonic())
+        pending: set[str] = set()
         while not stop:
             changed = w.relevant(sched.timeout(time.monotonic()))
             if changed:
                 print(f"sentinel watch: Aenderung: {', '.join('/' + c for c in changed[:5])}"
                       + (f" (+{len(changed) - 5})" if len(changed) > 5 else ""), flush=True)
+                pending.update(changed)
                 sched.event(time.monotonic())
             kind = sched.due(time.monotonic())
             if kind:
-                if _check(root, db, kind) == 2:
+                if kind == "full" and pending:          # Ereignis: nur die geaenderten Pfade (A-06)
+                    rc = check_paths(root, db, sorted(pending))
+                    kind = "full" if OVERFLOW in pending else "paths"
+                    pending.clear()
+                else:
+                    rc = _check(root, db, kind)
+                if rc == 2:
                     print("sentinel watch: Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
                 sched.ran(kind, time.monotonic())
     return 0
