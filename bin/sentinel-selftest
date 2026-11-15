@@ -1,4 +1,5 @@
 #!/bin/sh
-# Entwicklungs-Wrapper: Integrationstest auf dem echten System (root)
-exec python3 -c 'import sys; sys.path.insert(0, "/home/agent/sentinel"); from sentinel.selftest import main; sys.exit(main(sys.argv[1:]))' "$@"
-
+# Integrationstest auf dem echten System (root)
+# Startet die root-eigene Release-Kopie (/usr/lib/sentinel, siehe systemd/install-lib.sh). -I: weder das
+# aktuelle Verzeichnis noch PYTHONPATH oder User-site landen im sys.path (A-02).
+exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/sentinel"); from sentinel.selftest import main; sys.exit(main(sys.argv[1:]))' "$@"
