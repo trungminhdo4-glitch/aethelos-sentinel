@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
         s = sub.add_parser(c, help=h)
         if c == "accept":
             s.add_argument("set", choices=sorted(config.ACCEPT_SETS), help="welcher Pfad-Satz (config.ACCEPT_SETS)")
+            s.add_argument("--precheck", action="store_true",
+                           help="nur pruefen, dass der Satz VOR dem Update der Baseline entspricht (sonst exit 2)")
         s.add_argument("--root", default="/", help="Wurzel des zu pruefenden Systems (Tests)")
         s.add_argument("--db", default=config.DEFAULT_DB)
         s.add_argument("--json", action="store_true")
@@ -188,6 +190,15 @@ def cmd_accept(a) -> int:
     new = res.entries
     added, removed = new.keys() - old.keys(), old.keys() - new.keys()
     changed = [p for p in old.keys() & new.keys() if old[p] != new[p]]
+    if a.precheck:
+        # Ohne diesen Schritt wuerde eine Manipulation VOR dem Update beim naechsten accept mit abgesegnet
+        diff = sorted(added | removed | set(changed))
+        if diff:
+            return fail(f"accept {a.set} --precheck: der Satz weicht schon VOR dem Update von der Baseline ab "
+                        f"({len(diff)} Pfad(e)): /{', /'.join(diff[:10])}. Erst pruefen, dann bewusst "
+                        f"'sentinel baseline' oder Ursache beheben.")
+        print(f"sentinel accept {a.set} --precheck: Satz entspricht der Baseline ({len(new)} Eintraege)")
+        return 0
     entries = {p: e for p, e in base.items() if not under(p)}
     entries.update(new)
     digest = st.save_baseline(entries, base_suid)

@@ -54,6 +54,17 @@ class TestAcceptCa(unittest.TestCase):
         self.assertNotIn("/etc/ssl", out)
         self.assertNotIn("/etc/pki", out)
 
+    def test_precheck_refuses_pre_existing_change(self):
+        # Echttest 2026-11-15 (Snapshot-VM): eine VOR dem Update manipulierte CA-Datei wurde danach mit
+        # uebernommen. Der Vorab-Check muss das verhindern, ohne die Baseline anzufassen.
+        before = self.digest()
+        self.assertEqual(_run("accept", "ca", "--precheck", "--root", self.r, "--db", self.db)[0], 0)
+        write(self.r, "etc/ssl/certs/a.pem", b"A-manipuliert", mode=0o644)
+        rc, out = _run("accept", "ca", "--precheck", "--root", self.r, "--db", self.db)
+        self.assertEqual(rc, 2)
+        self.assertIn("/etc/ssl/certs/a.pem", out)
+        self.assertEqual(self.digest(), before)
+
     def test_suid_in_ca_tree_is_refused(self):
         before = self.digest()
         write(self.r, "etc/ssl/certs/evil", b"x", mode=0o4755)
@@ -81,9 +92,11 @@ class TestPkiDropIn(unittest.TestCase):
         c.optionxform = str
         p = os.path.join(REPO, "systemd", "update-pki.service.d", "sentinel.conf")
         with open(p) as f:
-            lines = [l.strip() for l in f if l.startswith("ExecStartPost=")]
-        # ExecStartPost laeuft nur, wenn ExecStart (make-ca) erfolgreich war
-        self.assertEqual(lines, ["ExecStartPost=/usr/bin/sentinel accept ca",
+            lines = [l.strip() for l in f if l.startswith(("ExecStartPre=", "ExecStartPost="))]
+        # Pre ohne '-': weicht der CA-Baum schon vorher ab, laeuft make-ca gar nicht (Unit failed, Befund bleibt).
+        # Post laeuft nur, wenn ExecStart (make-ca) erfolgreich war.
+        self.assertEqual(lines, ["ExecStartPre=/usr/bin/sentinel accept ca --precheck",
+                                 "ExecStartPost=/usr/bin/sentinel accept ca",
                                  "ExecStartPost=-/usr/bin/sentinel check --checks integrity,accounts"])
         with open(os.path.join(REPO, "systemd", "install.sh")) as f:
             self.assertIn("update-pki.service.d", f.read())
