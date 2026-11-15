@@ -15,7 +15,8 @@ TARGETS = [
     ("lib64", "*"),             # ELF-Interpreter-Links: umgebogen = jedes Programm laedt fremden Code
     ("etc", "*"),
     ("boot", "*"),
-    ("home/agent/sentinel/sentinel", "*.py"),   # Sentinel selbst (Dev-Installation): manipulierter Waechter faellt auf
+    # Sentinel selbst: die Release-Kopie /usr/lib/sentinel faellt unter usr/lib *.py/*.pyc (A-02).
+    # Das Dev-Repo in ~agent fuehrt root nicht mehr aus, es wird deshalb nicht ueberwacht.
 ]
 
 # Dateien, die sich im Normalbetrieb legitim aendern

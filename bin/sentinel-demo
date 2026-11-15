@@ -1,3 +1,5 @@
 #!/bin/sh
-# Entwicklungs-Wrapper: Demo-Ablauf mit Stoppuhr (root, sentinel-watch muss laufen)
-exec python3 -c 'import sys; sys.path.insert(0, "/home/agent/sentinel"); from sentinel.demo import main; sys.exit(main(sys.argv[1:]))' "$@"
+# Demo-Ablauf mit Stoppuhr (root, sentinel-watch muss laufen)
+# Startet die root-eigene Release-Kopie (/usr/lib/sentinel, siehe systemd/install-lib.sh). -I: weder das
+# aktuelle Verzeichnis noch PYTHONPATH oder User-site landen im sys.path (A-02).
+exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/sentinel"); from sentinel.demo import main; sys.exit(main(sys.argv[1:]))' "$@"
