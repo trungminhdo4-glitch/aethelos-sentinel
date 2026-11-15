@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 sh ./install-lib.sh /
 install -m 0755 ../bin/sentinel ../bin/sentinel-fault ../bin/sentinel-selftest ../bin/sentinel-demo /usr/bin/
 install -m 0644 sentinel-boot.service sentinel.service sentinel.timer sentinel-watch.service /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/update-pki.service.d
+install -m 0644 update-pki.service.d/sentinel.conf /etc/systemd/system/update-pki.service.d/
 systemctl daemon-reload
 systemctl enable sentinel-boot.service sentinel.timer sentinel-watch.service
 echo "installiert. Jetzt: sudo sentinel baseline && sudo systemctl start sentinel-watch"

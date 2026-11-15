@@ -23,8 +23,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"sentinel {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
     for c, h in (("baseline", "Soll-Zustand aufnehmen"), ("check", "gegen Baseline pruefen"),
-                 ("report", "letzten Lauf anzeigen"), ("tui", "Terminal-Dashboard (liest die Datenbank)"), ("watch", "Dauerbetrieb: inotify + Live-Checks"), ("export", "Baseline als JSON fuer den Host (sentinel-host pin/verify)")):
+                 ("report", "letzten Lauf anzeigen"), ("tui", "Terminal-Dashboard (liest die Datenbank)"), ("watch", "Dauerbetrieb: inotify + Live-Checks"), ("export", "Baseline als JSON fuer den Host (sentinel-host pin/verify)"),
+                 ("accept", "legitime automatische Aenderung (z.B. CA-Update) gezielt in die Baseline uebernehmen")):
         s = sub.add_parser(c, help=h)
+        if c == "accept":
+            s.add_argument("set", choices=sorted(config.ACCEPT_SETS), help="welcher Pfad-Satz (config.ACCEPT_SETS)")
         s.add_argument("--root", default="/", help="Wurzel des zu pruefenden Systems (Tests)")
         s.add_argument("--db", default=config.DEFAULT_DB)
         s.add_argument("--json", action="store_true")
@@ -154,6 +157,49 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_accept(a) -> int:
+    """Nur die Pfade eines festen Satzes neu aufnehmen, Rest der Baseline unveraendert (A-07)."""
+    import stat as _stat
+    from sentinel.scan import scan_paths
+    if not os.path.exists(a.db):
+        print(f"sentinel accept: keine Baseline in {a.db}, nichts zu tun")
+        return 0
+    st = Store(a.db)
+    try:
+        b = st.load_baseline()
+    except ValueError as e:
+        return fail(str(e))
+    if b is None:
+        print(f"sentinel accept: keine Baseline in {a.db}, nichts zu tun")
+        return 0
+    base, base_suid, _ = b
+    tops = config.ACCEPT_SETS[a.set]
+    res = scan_paths(a.root, tops)
+    if res.errors:
+        return fail("accept abgebrochen, nicht lesbar:\n  " + "\n  ".join(res.errors[:20]))
+    bad = sorted(p for p, e in res.entries.items() if e.mode & (_stat.S_ISUID | _stat.S_ISGID))
+    if bad:
+        return fail(f"accept {a.set} abgebrochen: SUID/SGID im Satz, nicht uebernommen: /{', /'.join(bad[:10])}")
+
+    def under(p: str) -> bool:
+        return any((p + "/").startswith(t + "/") for t in tops)
+
+    old = {p: e for p, e in base.items() if under(p)}
+    new = res.entries
+    added, removed = new.keys() - old.keys(), old.keys() - new.keys()
+    changed = [p for p in old.keys() & new.keys() if old[p] != new[p]]
+    entries = {p: e for p, e in base.items() if not under(p)}
+    entries.update(new)
+    digest = st.save_baseline(entries, base_suid)
+    msg = (f"sentinel accept {a.set}: {len(added)} neu, {len(changed)} geaendert, {len(removed)} entfernt, "
+           f"digest {digest[:16]}… (Host-Pin danach bewusst erneuern: sentinel-host pin)")
+    print(msg)
+    if os.path.realpath(a.root) == "/":
+        journal.send({"MESSAGE": msg, "PRIORITY": 5, "SENTINEL_ACCEPT": a.set,
+                      "SENTINEL_ACCEPT_COUNTS": f"{len(added)},{len(changed)},{len(removed)}"})
+    return 0
+
+
 def cmd_tui(a) -> int:
     from sentinel import tui
     return tui.main(a.db, once=a.once, interval=a.interval)
@@ -188,4 +234,4 @@ def main(argv: list[str] | None = None) -> int:
     if a.command in TODO:
         return fail(f"{a.command}: noch nicht implementiert (Meilenstein M4)")
     return {"baseline": cmd_baseline, "check": cmd_check, "report": cmd_report, "export": cmd_export,
-            "tui": cmd_tui, "watch": cmd_watch}[a.command](a)
+            "tui": cmd_tui, "watch": cmd_watch, "accept": cmd_accept}[a.command](a)
