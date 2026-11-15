@@ -104,6 +104,19 @@ class TestIncremental(unittest.TestCase):
         rc, fs = self.step(["usr/bin/bash"])                       # Ereignis an ganz anderer Stelle
         self.assertEqual((rc, fs), (0, set()))
 
+    def test_run_against_old_baseline_finishing_late_is_not_trusted(self):
+        # e2e-Befund (A-02-Lauf): ein voller Check laedt Baseline A, scannt lange, speichert NACH dem Anlegen
+        # von Baseline B. Sein Zeitstempel ist juenger als B, seine Befunde gelten trotzdem nur fuer A.
+        write(self.r, "usr/sbin/sshd", b"\x7fELF-neu")
+        self.assertEqual(_quiet(cli.main, ["check", "--root", self.r, "--db", self.db]), 11)
+        _quiet(cli.main, ["baseline", "--root", self.r, "--db", self.db])
+        st = Store(self.db)
+        with st.db:
+            st.db.execute("UPDATE runs SET ts='2999-01-01T00:00:00+00:00'")   # "fertig nach der Baseline"
+        st.close()
+        rc, fs = self.step(["usr/bin/bash"])
+        self.assertEqual((rc, fs), (0, set()))
+
     def test_overflow_falls_back_to_full(self):
         write(self.r, "usr/bin/ls", b"\x7fELF-evil")              # ohne Pfad gemeldet: nur ein voller Scan sieht es
         rc, _ = self.step([OVERFLOW])

@@ -115,14 +115,14 @@ def cmd_check(a) -> int:
         return fail(str(e))
     if b is None:
         return fail(f"keine Baseline in {a.db} (zuerst: sudo sentinel baseline)")
-    base, base_suid, _ = b
+    base, base_suid, meta = b
     a._new_cursor = None
     try:
         findings = run_checks(names, a, st, base, base_suid)
     except (sysprobe.ProbeError, OSError) as e:
         return fail(str(e))
     rc = exit_code(findings)
-    st.record_run(findings, rc, names)
+    st.record_run(findings, rc, names, baseline=meta["digest"])   # Digest der Baseline, gegen die gerechnet wurde
     if "logs" in names:
         st.set_meta("logs_cursor", a._new_cursor)
     if os.path.realpath(a.root) == "/":     # nur das echte System meldet ans Journal (Tests mit --root nicht)

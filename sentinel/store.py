@@ -46,6 +46,9 @@ class Store:
         if "checks" not in cols:                 # Migration M4: welche Checks lief dieser Lauf (Komma-Liste)
             with self.db:
                 self.db.execute("ALTER TABLE runs ADD COLUMN checks TEXT")
+        if "baseline" not in cols:               # Migration A-06: gegen welche Baseline (Digest) lief dieser Lauf
+            with self.db:
+                self.db.execute("ALTER TABLE runs ADD COLUMN baseline TEXT")
 
     def close(self) -> None:
         self.db.close()
@@ -95,7 +98,8 @@ class Store:
                 return rid
         return None
 
-    def record_run(self, findings: list[Finding], exit_code: int, checks: list[str] | None = None) -> int:
+    def record_run(self, findings: list[Finding], exit_code: int, checks: list[str] | None = None,
+                   baseline: str | None = None) -> int:
         # first_seen weitertragen, solange derselbe Befund im jeweils letzten Lauf dieses Checks schon da war
         carried = []
         for f in findings:
@@ -104,8 +108,8 @@ class Store:
                                   (prev, f.check, f.subject)).fetchone() if prev else None
             carried.append(row[0] if row else f.first_seen)
         with self.db:
-            cur = self.db.execute("INSERT INTO runs(ts, exit, checks) VALUES(?,?,?)",
-                                  (_now(), exit_code, ",".join(checks) if checks else None))
+            cur = self.db.execute("INSERT INTO runs(ts, exit, checks, baseline) VALUES(?,?,?,?)",
+                                  (_now(), exit_code, ",".join(checks) if checks else None, baseline))
             rid = cur.lastrowid
             self.db.executemany("INSERT INTO findings VALUES(?,?,?,?,?,?)",
                                 [(rid, f.check, f.severity.name, f.subject, f.evidence, fs)
@@ -115,14 +119,14 @@ class Store:
     def latest_by_check(self) -> dict:
         """Je Check der juengste Lauf, der ihn enthielt: {check: {run_id, ts, exit, findings[]}}."""
         out: dict = {}
-        for rid, ts, ex, checks in self.db.execute(
-                "SELECT id, ts, exit, checks FROM runs WHERE checks IS NOT NULL ORDER BY id DESC"):
+        for rid, ts, ex, checks, bl in self.db.execute(
+                "SELECT id, ts, exit, checks, baseline FROM runs WHERE checks IS NOT NULL ORDER BY id DESC"):
             for c in checks.split(","):
                 if c not in out:
                     fs = [dict(zip(("check", "severity", "subject", "evidence", "first_seen"), r)) for r in self.db.execute(
                         "SELECT check_name, severity, subject, evidence, first_seen FROM findings "
                         "WHERE run_id=? AND check_name=? ORDER BY rowid", (rid, c))]
-                    out[c] = {"run_id": rid, "ts": ts, "exit": ex, "findings": fs}
+                    out[c] = {"run_id": rid, "ts": ts, "exit": ex, "baseline": bl, "findings": fs}
         return out
 
     def last_run(self):

@@ -122,7 +122,7 @@ def check_paths(root: str, db: str, changed) -> int:
     """A-06: nur die geaenderten Pfade gegen die Baseline pruefen, die uebrigen Integritaets-Befunde
     aus dem letzten Lauf uebernehmen. Ergebnis = was ein voller integrity+accounts-Lauf melden wuerde
     (fuer alle Pfade, die inotify sieht; SUID ausserhalb der Ziele deckt weiter der Timer ab).
-    Overflow, kein Vorlauf oder Vorlauf aelter als die Baseline -> voller Check."""
+    Overflow, kein Vorlauf oder Vorlauf gegen eine andere Baseline (Digest) -> voller Check."""
     from sentinel import cli
     from sentinel.checks import accounts, integrity
     from sentinel.model import Finding, Severity, exit_code
@@ -144,7 +144,9 @@ def check_paths(root: str, db: str, changed) -> int:
         print(f"sentinel: keine Baseline in {db}", file=sys.stderr, flush=True)
         return cli.EXIT_INTERNAL
     base, _, meta = b
-    if prev["ts"] <= meta.get("created", ""):     # Vorlauf gegen eine aeltere Baseline: seine Befunde gelten nicht mehr
+    # Vorlauf gegen eine andere Baseline: seine Befunde gelten nicht mehr. Bewusst der Digest, nicht die Zeit:
+    # ein langer voller Check kann die alte Baseline laden und erst NACH der neuen fertig werden (e2e, A-02-Lauf).
+    if prev.get("baseline") != meta["digest"]:
         st.close()
         return _check(root, db, "full")
     res = scan_paths(root, changed)
@@ -167,7 +169,7 @@ def check_paths(root: str, db: str, changed) -> int:
     findings = kept + fresh + acc
     rc = exit_code(findings)
     names = ["integrity", "accounts"]
-    st.record_run(findings, rc, names)
+    st.record_run(findings, rc, names, baseline=meta["digest"])
     st.close()
     if os.path.realpath(root) == "/":
         cli._journal(findings, rc, names)
