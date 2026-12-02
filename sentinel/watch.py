@@ -1,8 +1,9 @@
 """Dauerbetrieb (sentinel watch / sentinel-watch.service):
 - inotify auf alle Integritaets-Pfade: relevante Aenderung -> nach kurzer Ruhepause (debounce) Pruefung
   genau dieser Pfade (A-06), beim Start einmal voll; Datei-Pruefungen laufen als eigener Prozess (A-08)
-- sofort und dann alle INTERVAL Sekunden die Live-Checks (Dienste, Netz, Journal, Ressourcen, Boot),
-  auch waehrend eine Datei-Pruefung laeuft
+- sofort und dann alle INTERVAL Sekunden die Live-Checks (Dienste, Journal, Ressourcen, Boot) und getrennt
+  davon der Netz-Check, jeweils als eigener Prozess: ein langsames DNS (gemessen 10 s je Anfrage) haelt
+  weder die Dienst-Befunde noch inotify auf (A-08, 2026-12-02)
 """
 from __future__ import annotations
 
@@ -21,7 +22,9 @@ from sentinel.inotify import OVERFLOW, Inotify
 
 DEBOUNCE = 2.0
 INTERVAL = 15.0
-LIVE = ("services", "network", "logs", "resources", "boot")
+LIVE = ("services", "logs", "resources", "boot")
+NET = ("network",)
+BEATS = ("live", "net")      # Takt-Jobs, je hoechstens einer zugleich
 
 
 class Scheduler:
@@ -64,7 +67,8 @@ class Plan:
     def __init__(self, debounce=DEBOUNCE, interval=INTERVAL, now=0.0):
         self.debounce, self.interval = debounce, interval
         self.last_event = None
-        self.last_live = None            # None = sofort faellig
+        self.last_beat = {k: None for k in BEATS}   # None = sofort faellig
+        self.running: set[str] = set()              # laufende Takt-Jobs
         self.pending: set[str] = set()
         self.busy = False
         self.full_needed = True
@@ -73,8 +77,11 @@ class Plan:
         self.pending.update(paths)
         self.last_event = now
 
-    def done(self) -> None:
-        self.busy = False
+    def done(self, kind: str = "files") -> None:
+        if kind == "files":
+            self.busy = False
+        else:
+            self.running.discard(kind)
 
     def actions(self, now: float) -> list:
         acts = []
@@ -85,23 +92,31 @@ class Plan:
             elif self.pending and self.last_event is not None and now - self.last_event >= self.debounce:
                 acts.append(("files", sorted(self.pending)))
                 self.pending, self.last_event, self.busy = set(), None, True
-        if self.last_live is None or now - self.last_live >= self.interval:
-            acts.append(("live",))
-            self.last_live = now
+        for kind in BEATS:                 # ein noch laufender Takt-Job wird nicht verdoppelt, sondern danach nachgeholt
+            last = self.last_beat[kind]
+            if kind not in self.running and (last is None or now - last >= self.interval):
+                acts.append((kind,))
+                self.last_beat[kind] = now
+                self.running.add(kind)
         return acts
 
     def timeout(self, now: float) -> float:
-        t = 0.0 if self.last_live is None else self.last_live + self.interval - now
-        if self.busy:
+        idle = [self.last_beat[k] for k in BEATS if k not in self.running]
+        t = min((0.0 if last is None else last + self.interval - now) for last in idle) if idle else self.interval
+        if self.busy or self.running:
             t = min(t, 0.5)               # Ende des Datei-Jobs zeitnah bemerken
         elif self.pending and self.last_event is not None:
             t = min(t, self.last_event + self.debounce - now)
         return max(0.0, t)
 
 
-# Kindprozess fuer Datei-Jobs: gleiche Paketwurzel wie der Watcher, isoliert (-I), Pfade als JSON auf stdin
+# Kindprozess fuer alle Jobs: gleiche Paketwurzel wie der Watcher, isoliert (-I), Pfade als JSON auf stdin
 _CHILD = ("import json, sys; sys.path.insert(0, sys.argv[1]); from sentinel import watch; "
-          "sys.exit(watch.files_job(sys.argv[2], sys.argv[3], json.load(sys.stdin)))")
+          "sys.exit(watch.child_job(sys.argv[2], sys.argv[3], sys.argv[4], json.load(sys.stdin)))")
+
+
+def child_job(kind: str, root: str, db: str, paths) -> int:
+    return files_job(root, db, paths) if kind == "files" else _check(root, db, kind)
 
 
 def files_job(root: str, db: str, paths) -> int:
@@ -110,8 +125,12 @@ def files_job(root: str, db: str, paths) -> int:
 
 
 def spawn_files(root: str, db: str, paths, stdout=None) -> subprocess.Popen:
+    return spawn_job("files", root, db, paths, stdout)
+
+
+def spawn_job(kind: str, root: str, db: str, paths=None, stdout=None) -> subprocess.Popen:
     pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    p = subprocess.Popen([sys.executable, "-I", "-c", _CHILD, pkg, root, db],
+    p = subprocess.Popen([sys.executable, "-I", "-c", _CHILD, pkg, kind, root, db],
                          stdin=subprocess.PIPE, stdout=stdout, text=True)
     p.stdin.write(json.dumps(paths))
     p.stdin.close()
@@ -160,6 +179,8 @@ def _check(root: str, db: str, kind: str) -> int:
     args = ["check", "--root", root, "--db", db]
     if kind == "live":
         args += ["--checks", ",".join(LIVE)]
+    elif kind == "net":
+        args += ["--checks", ",".join(NET)]
     elif kind == "files":
         args += ["--checks", "integrity,accounts"]
     out = io.StringIO()
@@ -233,16 +254,19 @@ def check_paths(root: str, db: str, changed) -> int:
     return rc
 
 
+_LABEL = {"files": "Datei-Pruefung", "live": "Live-Check", "net": "Netz-Check"}
+
+
 def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOUNCE) -> int:
     if not os.path.exists(db):
         print(f"sentinel watch: keine Datenbank {db} (zuerst: sudo sentinel baseline)", file=sys.stderr)
         return 2
     stop = []
     signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
-    job = None
+    jobs: dict[str, subprocess.Popen] = {}
     with TargetWatcher(root) as w:
         print(f"sentinel watch: {w.count} Verzeichnisse beobachtet, Live-Checks alle {interval:.0f} s, "
-              f"Datei-Pruefungen im eigenen Prozess", flush=True)
+              f"Pruefungen in eigenen Prozessen (Dateien, Live, Netz)", flush=True)
         plan = Plan(debounce, interval, now=time.monotonic())
         try:
             while not stop:
@@ -251,18 +275,19 @@ def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOU
                     print(f"sentinel watch: Aenderung: {', '.join('/' + c for c in changed[:5])}"
                           + (f" (+{len(changed) - 5})" if len(changed) > 5 else ""), flush=True)
                     plan.changes(changed, time.monotonic())
-                if job is not None and job.poll() is not None:
+                for kind, job in list(jobs.items()):
+                    if job.poll() is None:
+                        continue
                     if job.returncode == 2:
-                        print("sentinel watch: Datei-Pruefung fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
-                    job = None
-                    plan.done()
+                        print(f"sentinel watch: {_LABEL[kind]} fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+                    del jobs[kind]
+                    plan.done(kind)
                 for act in plan.actions(time.monotonic()):
-                    if act[0] == "files":
-                        job = spawn_files(root, db, act[1])
-                    elif _check(root, db, "live") == 2:
-                        print("sentinel watch: Live-Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+                    jobs[act[0]] = spawn_job(act[0], root, db, act[1] if len(act) > 1 else None)
         finally:
-            if job is not None and job.poll() is None:
-                job.terminate()
+            for job in jobs.values():
+                if job.poll() is None:
+                    job.terminate()
+            for job in jobs.values():
                 job.wait(10)
     return 0
