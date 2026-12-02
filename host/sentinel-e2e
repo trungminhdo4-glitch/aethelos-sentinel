@@ -56,12 +56,11 @@ echo "$T"
 echo "=== F1-F8: sentinel-selftest in der VM"
 J=$(vm 'sudo sentinel-selftest --json'); src=$?
 [ -n "$J" ] || die "selftest lieferte nichts (exit $src)"
+PARSER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/selftest_rows.py
+parsed=$(printf '%s' "$J" | python3 -I "$PARSER" "$src") || die "selftest lieferte keine vollständigen Ergebnisse (exit $src)"
 while IFS=$'\t' read -r id sev ex after res desc; do
   row "$id" "${desc:0:22}" "$sev" "$ex" "$res"
-done < <(printf '%s' "$J" | python3 -I -c '
-import json, sys
-for r in json.load(sys.stdin):
-    print("\t".join(str(r[k]) for k in ("id", "severity", "exit", "exit_after", "result", "desc")))')
+done <<< "$parsed"
 
 echo "=== F9: root-Angreifer aendert /usr/bin/ls und schreibt die Baseline neu"
 vm 'sudo sentinel-fault inject F1 >/dev/null && sudo sentinel baseline >/dev/null' || die "F9 nicht injizierbar"
