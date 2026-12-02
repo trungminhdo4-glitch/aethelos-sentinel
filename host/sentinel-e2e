@@ -45,7 +45,7 @@ sentinel-host verify --trust "$TRUST" >/dev/null; rc=$?
 [ $rc = 0 ] && row H0 "Host verify (sauber)" "OK" $rc PASS || row H0 "Host verify (sauber)" "-" $rc FAIL
 
 echo "=== M4: sentinel-watch + Demo mit Stoppuhr + Dashboard"
-vm 'sudo systemctl start sentinel-watch.service && sleep 4 && systemctl is-active sentinel-watch.service' >/dev/null   || die "sentinel-watch startet nicht"
+vm 'sudo systemctl restart sentinel-watch.service && sleep 4 && systemctl is-active sentinel-watch.service' >/dev/null   || die "sentinel-watch startet nicht"
 D=$(vm 'sudo sentinel-demo' 2>&1); rc=$?
 echo "$D"
 [ $rc = 0 ] && row D1 "Demo (Stoppuhr)" "-" $rc PASS || row D1 "Demo (Stoppuhr)" "-" $rc FAIL
