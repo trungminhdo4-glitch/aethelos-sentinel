@@ -29,7 +29,12 @@ def ifaddr(name: str) -> str | None:
 
 
 def _resolve(host: str):
-    return socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    # This reachability probe needs one usable answer. A slow AAAA lookup
+    # should not hide a successful A lookup on the IPv4 network we monitor.
+    try:
+        return socket.getaddrinfo(host, 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return socket.getaddrinfo(host, 443, family=socket.AF_INET6, type=socket.SOCK_STREAM)
 
 
 def _fetch(url: str):

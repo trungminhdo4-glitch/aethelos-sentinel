@@ -1,6 +1,8 @@
 import os
+import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sentinel.checks import network
 from sentinel.model import Severity
@@ -26,6 +28,16 @@ class TestNetwork(unittest.TestCase):
 
     def test_all_ok(self):
         self.assertEqual(self.run_check({"lo": "unknown", "ens4": "up"}), [])
+
+    def test_dns_uses_successful_a_answer_without_waiting_for_aaaa(self):
+        with patch.object(socket, "getaddrinfo", return_value=["address"]) as lookup:
+            self.assertEqual(network._resolve("example.org"), ["address"])
+        lookup.assert_called_once_with("example.org", 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
+
+    def test_dns_accepts_ipv6_only_name(self):
+        with patch.object(socket, "getaddrinfo", side_effect=[socket.gaierror(), ["v6"]]) as lookup:
+            self.assertEqual(network._resolve("example.org"), ["v6"])
+        self.assertEqual([call.kwargs["family"] for call in lookup.call_args_list], [socket.AF_INET, socket.AF_INET6])
 
     def test_no_link(self):
         fs = self.run_check({"lo": "unknown", "ens4": "down"})
