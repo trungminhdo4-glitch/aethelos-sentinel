@@ -257,6 +257,20 @@ def check_paths(root: str, db: str, changed) -> int:
 _LABEL = {"files": "Datei-Pruefung", "live": "Live-Check", "net": "Netz-Check"}
 
 
+def stop_jobs(jobs, grace=10.0):
+    """Reap every direct child, including checks that ignore SIGTERM."""
+    deadline = time.monotonic() + grace
+    for job in jobs:
+        if job.poll() is None:
+            job.terminate()
+    for job in jobs:
+        try:
+            job.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            job.kill()
+            job.wait()
+
+
 def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOUNCE) -> int:
     if not os.path.exists(db):
         print(f"sentinel watch: keine Datenbank {db} (zuerst: sudo sentinel baseline)", file=sys.stderr)
@@ -285,9 +299,5 @@ def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOU
                 for act in plan.actions(time.monotonic()):
                     jobs[act[0]] = spawn_job(act[0], root, db, act[1] if len(act) > 1 else None)
         finally:
-            for job in jobs.values():
-                if job.poll() is None:
-                    job.terminate()
-            for job in jobs.values():
-                job.wait(10)
+            stop_jobs(jobs.values())
     return 0

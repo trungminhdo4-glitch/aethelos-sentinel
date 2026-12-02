@@ -3,6 +3,9 @@ nach dem Boot ~26 s ohne Dienst-Ergebnis). Datei-Pruefungen laufen in einem eige
 import contextlib
 import io
 import os
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,22 @@ from unittest.mock import patch
 from sentinel import cli, watch
 from sentinel.store import Store
 from tests.fakeroot import make_root, write
+
+
+class TestShutdown(unittest.TestCase):
+    def test_reaps_stubborn_and_cooperative_children(self):
+        stubborn = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(20)"
+        with subprocess.Popen([sys.executable, "-c", stubborn], stdout=subprocess.PIPE) as first:
+            with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"]) as second:
+                try:
+                    self.assertEqual(first.stdout.readline(), b"ready\n")
+                    watch.stop_jobs([first, second], grace=0.1)
+                    self.assertEqual(first.returncode, -signal.SIGKILL)
+                    self.assertEqual(second.returncode, -signal.SIGTERM)
+                finally:
+                    for child in (first, second):
+                        if child.poll() is None:
+                            child.kill()
 
 
 class TestPlan(unittest.TestCase):
