@@ -64,7 +64,7 @@ sentinel-selftest [--json]   # alle Fehler injizieren, erkennen, zurücksetzen
 sentinel-demo                # Demo-Ablauf mit Stoppuhr (sentinel-watch muss laufen)
 ```
 Installation: `sh systemd/install.sh` installiert die Wrapper sowie die Units `sentinel-boot`, `sentinel.timer` und
-`sentinel-watch`. Danach `sentinel baseline && systemctl start sentinel-watch`. Jeder Check schreibt eine Zusammenfassung ins
+`sentinel-watch`. Danach `sentinel baseline && systemctl restart sentinel-watch`. Jeder Check schreibt eine Zusammenfassung ins
 Journal: `journalctl -t sentinel` oder `journalctl SENTINEL_EXIT=11`.
 
 Auf dem Host (WSL, als root): `sentinel-host pin | verify | offline`, `sentinel-e2e`. Installiert wird das aus einem

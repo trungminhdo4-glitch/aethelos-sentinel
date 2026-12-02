@@ -1,6 +1,6 @@
 # Demo von Hand (etwa 3 Minuten)
 
-Voraussetzung: Die VM hat eine Baseline, und `sentinel-watch` läuft (`sudo sh systemd/install.sh && sudo sentinel baseline && sudo systemctl start sentinel-watch`).
+Voraussetzung: Die VM hat eine Baseline, und `sentinel-watch` läuft (`sudo sh systemd/install.sh && sudo sentinel baseline && sudo systemctl restart sentinel-watch`).
 
 1. **Terminal 1**, die VM-Konsole (`lfs-vm`, root-Autologin): `sentinel tui`. Alle Kacheln sind grün.
 2. **Terminal 2** (WSL): `lfs-ssh -n 'sudo sentinel-fault inject F1'`. Nach etwa 4 s wird `integrity` rot und zeigt `/usr/bin/ls` mit altem und neuem SHA-256.
