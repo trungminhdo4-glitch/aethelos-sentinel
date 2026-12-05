@@ -1,9 +1,25 @@
+import contextlib
+import io
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from sentinel import watch
+
+
+class _FakeJob:
+    def __init__(self, rc):
+        self.returncode = rc
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = 0
+
+    def wait(self, timeout=None):
+        return self.returncode
 
 
 class TestTargetWatcher(unittest.TestCase):
@@ -24,18 +40,29 @@ class TestTargetWatcher(unittest.TestCase):
 
 
 class TestWatchStartup(unittest.TestCase):
-    def test_initial_probe_error_exits_before_waiting(self):
+    def test_initial_probe_error_exits_before_waiting_and_reaps_siblings(self):
+        spawned = {}
+
+        def fake_spawn(kind, root, db, paths=None, stdout=None):
+            job = _FakeJob(2 if kind == "files" else None)
+            spawned[kind] = (root, db, paths, job)
+            return job
+
         with (
             patch.object(watch.os.path, "exists", return_value=True),
             patch.object(watch.signal, "signal"),
             patch.object(watch, "TargetWatcher") as watcher,
-            patch.object(watch, "_check", return_value=2) as check,
+            patch.object(watch, "spawn_job", side_effect=fake_spawn),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             active = watcher.return_value.__enter__.return_value
             active.count = 0
             active.relevant.side_effect = AssertionError("watch waited after failed startup")
             self.assertEqual(watch.main("/", "sentinel.db"), 2)
 
-        check.assert_called_once_with("/", "sentinel.db", "full")
+        self.assertEqual(spawned["files"][:3], ("/", "sentinel.db", None))
+        self.assertEqual(spawned["live"][3].returncode, 0)
+        self.assertEqual(spawned["net"][3].returncode, 0)
         active.relevant.assert_not_called()
         watcher.return_value.__exit__.assert_called_once()

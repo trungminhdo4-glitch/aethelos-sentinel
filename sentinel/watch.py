@@ -87,6 +87,8 @@ class Plan:
         self.last_beat = {k: None for k in BEATS}   # None = sofort faellig
         self.running: set[str] = set()              # laufende Takt-Jobs
         self.pending: set[str] = set()
+        self.in_flight_paths: list[str] | None = None
+        self.retry_files_at: float | None = None
         self.busy = False
         self.full_needed = True
 
@@ -96,18 +98,51 @@ class Plan:
 
     def done(self, kind: str = "files") -> None:
         if kind == "files":
+            self.in_flight_paths = None
+            self.retry_files_at = None
             self.busy = False
         else:
             self.running.discard(kind)
 
+    def failed(self, kind: str = "files", now: float = 0.0) -> None:
+        """Throttle retries after an internal error (exit 2) without dropping pending file checks."""
+        if kind == "files":
+            if self.in_flight_paths is None:
+                self.full_needed = True
+            else:
+                self.pending.update(self.in_flight_paths)
+            self.in_flight_paths = None
+            self.retry_files_at = now + self.interval
+            self.busy = False
+        else:
+            self.running.discard(kind)
+            self.last_beat[kind] = now
+
     def actions(self, now: float) -> list:
         acts = []
         if not self.busy:
-            if self.full_needed:
+            if self.retry_files_at is not None:
+                if now >= self.retry_files_at:
+                    if self.full_needed:
+                        acts.append(("files", None))
+                        self.in_flight_paths = None
+                        self.pending, self.last_event = set(), None
+                        self.full_needed, self.retry_files_at, self.busy = False, None, True
+                    elif self.pending:
+                        paths = sorted(self.pending)
+                        acts.append(("files", paths))
+                        self.in_flight_paths = paths
+                        self.pending, self.last_event, self.retry_files_at, self.busy = set(), None, None, True
+                    else:
+                        self.retry_files_at = None
+            elif self.full_needed:
                 acts.append(("files", None))
+                self.in_flight_paths = None
                 self.full_needed, self.busy = False, True
             elif self.pending and self.last_event is not None and now - self.last_event >= self.debounce:
-                acts.append(("files", sorted(self.pending)))
+                paths = sorted(self.pending)
+                acts.append(("files", paths))
+                self.in_flight_paths = paths
                 self.pending, self.last_event, self.busy = set(), None, True
         for kind in BEATS:                 # ein noch laufender Takt-Job wird nicht verdoppelt, sondern danach nachgeholt
             last = self.last_beat[kind]
@@ -122,6 +157,10 @@ class Plan:
         t = min((0.0 if last is None else last + self.interval - now) for last in idle) if idle else self.interval
         if self.busy or self.running:
             t = min(t, 0.5)               # Ende des Datei-Jobs zeitnah bemerken
+        elif self.retry_files_at is not None:
+            t = min(t, self.retry_files_at - now)
+        elif self.full_needed:
+            t = 0.0
         elif self.pending and self.last_event is not None:
             t = min(t, self.last_event + self.debounce - now)
         return max(0.0, t)
@@ -185,7 +224,7 @@ class TargetWatcher:
             if path == OVERFLOW:
                 out[OVERFLOW] = None
                 continue
-            rel = os.path.relpath(path, self.root)
+            rel = os.path.relpath(path, self.root).replace("\\", "/")
             if self.is_relevant(rel):
                 out[rel] = None
         return list(out)
@@ -299,22 +338,42 @@ def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOU
         print(f"sentinel watch: {w.count} Verzeichnisse beobachtet, Live-Checks alle {interval:.0f} s, "
               f"Pruefungen in eigenen Prozessen (Dateien, Live, Netz)", flush=True)
         plan = Plan(debounce, interval, now=time.monotonic())
+        initial_files = True
+
+        def reap() -> int:
+            nonlocal initial_files
+            for kind, job in list(jobs.items()):
+                if job.poll() is None:
+                    continue
+                rc = job.returncode
+                del jobs[kind]
+                if rc == 2:
+                    if kind == "files" and initial_files:
+                        print("sentinel watch: initialer Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+                        return 2
+                    print(f"sentinel watch: {_LABEL[kind]} fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+                    plan.failed(kind, time.monotonic())
+                else:
+                    if kind == "files":
+                        initial_files = False
+                    plan.done(kind)
+            return 0
+
         try:
             while not stop:
+                if reap() == 2:
+                    return 2
+                for act in plan.actions(time.monotonic()):
+                    jobs[act[0]] = spawn_job(act[0], root, db, act[1] if len(act) > 1 else None)
+                if reap() == 2:
+                    return 2
+                if stop:
+                    break
                 changed = w.relevant(plan.timeout(time.monotonic()))
                 if changed:
                     print(f"sentinel watch: Aenderung: {', '.join('/' + c for c in changed[:5])}"
                           + (f" (+{len(changed) - 5})" if len(changed) > 5 else ""), flush=True)
                     plan.changes(changed, time.monotonic())
-                for kind, job in list(jobs.items()):
-                    if job.poll() is None:
-                        continue
-                    if job.returncode == 2:
-                        print(f"sentinel watch: {_LABEL[kind]} fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
-                    del jobs[kind]
-                    plan.done(kind)
-                for act in plan.actions(time.monotonic()):
-                    jobs[act[0]] = spawn_job(act[0], root, db, act[1] if len(act) > 1 else None)
         finally:
             stop_jobs(jobs.values())
     return 0
