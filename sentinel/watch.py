@@ -160,7 +160,7 @@ class TargetWatcher:
         return any((rel + "/").startswith(top + "/") and fnmatch.fnmatch(name, pat) for top, pat in self.targets)
 
     def relevant(self, timeout: float) -> list[str]:
-        """Relevante Pfade aus einem inotify-Lesevorgang; der Scheduler verwaltet die Ruhepause."""
+        """Relevante Pfade aus einem inotify-Lesevorgang; Plan sammelt sie bis zur Ruhepause."""
         out: dict[str, None] = {}
         for path, _mask in self.ino.read(timeout):
             if path == OVERFLOW:
