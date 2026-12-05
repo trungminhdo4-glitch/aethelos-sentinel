@@ -1,14 +1,18 @@
 """Dauerbetrieb (sentinel watch / sentinel-watch.service):
-- inotify auf alle Integritaets-Pfade: relevante Aenderung -> nach kurzer Ruhepause (debounce) voller Check
-- alle INTERVAL Sekunden die Live-Checks (Dienste, Netz, Journal, Ressourcen, Boot)
+- inotify auf alle Integritaets-Pfade: relevante Aenderung -> nach kurzer Ruhepause (debounce) Pruefung
+  genau dieser Pfade (A-06), beim Start einmal voll; Datei-Pruefungen laufen als eigener Prozess (A-08)
+- sofort und dann alle INTERVAL Sekunden die Live-Checks (Dienste, Netz, Journal, Ressourcen, Boot),
+  auch waehrend eine Datei-Pruefung laeuft
 """
 from __future__ import annotations
 
 import contextlib
 import fnmatch
 import io
+import json
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -68,6 +72,69 @@ class Scheduler:
         return max(0.0, t)
 
 
+class Plan:
+    """Entscheidungslogik des Watchers ohne Uhr und Prozesse (A-08). Datei-Pruefungen (integrity+accounts)
+    laufen als eigener Prozess, hoechstens einer zugleich: beim Start einmal voll, danach fuer gesammelte
+    Pfade nach der Ruhepause. Live-Checks laufen sofort beim Start und dann im festen Takt, auch waehrend
+    ein Datei-Job laeuft (vorher blockierte ein voller Scan sie bis zu ~26 s, e2e-Wackler)."""
+
+    def __init__(self, debounce=DEBOUNCE, interval=INTERVAL, now=0.0):
+        self.debounce, self.interval = debounce, interval
+        self.last_event = None
+        self.last_live = None            # None = sofort faellig
+        self.pending: set[str] = set()
+        self.busy = False
+        self.full_needed = True
+
+    def changes(self, paths, now: float) -> None:
+        self.pending.update(paths)
+        self.last_event = now
+
+    def done(self) -> None:
+        self.busy = False
+
+    def actions(self, now: float) -> list:
+        acts = []
+        if not self.busy:
+            if self.full_needed:
+                acts.append(("files", None))
+                self.full_needed, self.busy = False, True
+            elif self.pending and self.last_event is not None and now - self.last_event >= self.debounce:
+                acts.append(("files", sorted(self.pending)))
+                self.pending, self.last_event, self.busy = set(), None, True
+        if self.last_live is None or now - self.last_live >= self.interval:
+            acts.append(("live",))
+            self.last_live = now
+        return acts
+
+    def timeout(self, now: float) -> float:
+        t = 0.0 if self.last_live is None else self.last_live + self.interval - now
+        if self.busy:
+            t = min(t, 0.5)               # Ende des Datei-Jobs zeitnah bemerken
+        elif self.pending and self.last_event is not None:
+            t = min(t, self.last_event + self.debounce - now)
+        return max(0.0, t)
+
+
+# Kindprozess fuer Datei-Jobs: gleiche Paketwurzel wie der Watcher, isoliert (-I), Pfade als JSON auf stdin
+_CHILD = ("import json, sys; sys.path.insert(0, sys.argv[1]); from sentinel import watch; "
+          "sys.exit(watch.files_job(sys.argv[2], sys.argv[3], json.load(sys.stdin)))")
+
+
+def files_job(root: str, db: str, paths) -> int:
+    """None = voller integrity+accounts-Lauf, sonst nur diese Pfade (check_paths)."""
+    return _check(root, db, "files") if paths is None else check_paths(root, db, paths)
+
+
+def spawn_files(root: str, db: str, paths, stdout=None) -> subprocess.Popen:
+    pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    p = subprocess.Popen([sys.executable, "-I", "-c", _CHILD, pkg, root, db],
+                         stdin=subprocess.PIPE, stdout=stdout, text=True)
+    p.stdin.write(json.dumps(paths))
+    p.stdin.close()
+    return p
+
+
 class TargetWatcher:
     """Beobachtet config.TARGETS unter root und meldet nur Pfade, die der Integritaets-Check auch erfasst."""
 
@@ -110,6 +177,8 @@ def _check(root: str, db: str, kind: str) -> int:
     args = ["check", "--root", root, "--db", db]
     if kind == "live":
         args += ["--checks", ",".join(LIVE)]
+    elif kind == "files":
+        args += ["--checks", "integrity,accounts"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         rc = cli.main(args)
@@ -134,7 +203,7 @@ def check_paths(root: str, db: str, changed) -> int:
     prev = st.latest_by_check().get("integrity")
     if OVERFLOW in changed or prev is None:
         st.close()
-        return _check(root, db, "full")
+        return _check(root, db, "files")
     try:
         b = st.load_baseline()
     except ValueError as e:
@@ -148,7 +217,7 @@ def check_paths(root: str, db: str, changed) -> int:
     # ein langer voller Check kann die alte Baseline laden und erst NACH der neuen fertig werden (e2e, A-02-Lauf).
     if prev.get("baseline") != meta["digest"]:
         st.close()
-        return _check(root, db, "full")
+        return _check(root, db, "files")
     res = scan_paths(root, changed)
     if res.errors:
         print("sentinel: Pruefung unvollstaendig, nicht lesbar:\n  " + "\n  ".join(res.errors[:20]), file=sys.stderr, flush=True)
@@ -187,32 +256,30 @@ def main(root: str, db: str, interval: float = INTERVAL, debounce: float = DEBOU
         return 2
     stop = []
     signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
+    job = None
     with TargetWatcher(root) as w:
-        print(f"sentinel watch: {w.count} Verzeichnisse beobachtet, Live-Checks alle {interval:.0f} s", flush=True)
-        sched = Scheduler(debounce, interval, now=time.monotonic())
-        if _check(root, db, "full") == 2:
-            print("sentinel watch: initialer Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
-            return 2
-        sched.ran("full", time.monotonic())
-        pending: set[str] = set()
-        while not stop:
-            changed = w.relevant(sched.timeout(time.monotonic()))
-            if changed:
-                print(f"sentinel watch: Aenderung: {', '.join('/' + c for c in changed[:5])}"
-                      + (f" (+{len(changed) - 5})" if len(changed) > 5 else ""), flush=True)
-                pending.update(changed)
-                sched.event(time.monotonic())
-            kind = sched.due(time.monotonic())
-            if kind:
-                if kind == "full" and pending:          # Ereignis: nur die geaenderten Pfade (A-06)
-                    rc = check_paths(root, db, sorted(pending))
-                    kind = "full" if OVERFLOW in pending else "paths"
-                    pending.clear()
-                else:
-                    rc = _check(root, db, kind)
-                if rc == 2:
-                    print("sentinel watch: Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
-                    sched.failed(kind, time.monotonic())
-                else:
-                    sched.ran(kind, time.monotonic())
+        print(f"sentinel watch: {w.count} Verzeichnisse beobachtet, Live-Checks alle {interval:.0f} s, "
+              f"Datei-Pruefungen im eigenen Prozess", flush=True)
+        plan = Plan(debounce, interval, now=time.monotonic())
+        try:
+            while not stop:
+                changed = w.relevant(plan.timeout(time.monotonic()))
+                if changed:
+                    print(f"sentinel watch: Aenderung: {', '.join('/' + c for c in changed[:5])}"
+                          + (f" (+{len(changed) - 5})" if len(changed) > 5 else ""), flush=True)
+                    plan.changes(changed, time.monotonic())
+                if job is not None and job.poll() is not None:
+                    if job.returncode == 2:
+                        print("sentinel watch: Datei-Pruefung fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+                    job = None
+                    plan.done()
+                for act in plan.actions(time.monotonic()):
+                    if act[0] == "files":
+                        job = spawn_files(root, db, act[1])
+                    elif _check(root, db, "live") == 2:
+                        print("sentinel watch: Live-Check fehlgeschlagen (exit 2)", file=sys.stderr, flush=True)
+        finally:
+            if job is not None and job.poll() is None:
+                job.terminate()
+                job.wait(10)
     return 0
